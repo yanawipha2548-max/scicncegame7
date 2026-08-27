@@ -1,0 +1,899 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SoilAR Science</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- MediaPipe Libraries for AR -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+
+    <!-- Tone.js for reliable synthesized Audio (No external MP3 files needed) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;600;700&display=swap');
+
+        body {
+            font-family: 'Prompt', sans-serif;
+            margin: 0;
+            overflow: hidden;
+            background-color: #1a202c;
+            color: #ffffff;
+        }
+
+        .hidden-safely {
+            display: none !important;
+        }
+
+        /* Video as Background. Mirrored for realistic selfie view */
+        #input_video {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            object-fit: cover;
+            z-index: -2;
+            transform: scaleX(-1);
+        }
+
+        /* Canvas for rendering UI and AR elements */
+        #output_canvas {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            pointer-events: none;
+            z-index: 10;
+        }
+
+        #ui-container {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            z-index: 20;
+            pointer-events: none; /* Let clicks pass through to virtual cursor */
+            display: flex;
+            flex-direction: column;
+        }
+
+        .pointer-events-auto {
+            pointer-events: auto;
+        }
+
+        /* Glassmorphism Classes */
+        .glass {
+            background: rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37);
+        }
+
+        .glass-panel {
+            background: rgba(15, 23, 42, 0.7);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid rgba(132, 204, 22, 0.3);
+            box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.5);
+        }
+
+        @keyframes float {
+            0% { transform: translateY(0px); }
+            50% { transform: translateY(-10px); }
+            100% { transform: translateY(0px); }
+        }
+        .animate-float {
+            animation: float 4s ease-in-out infinite;
+        }
+
+        @keyframes glow {
+            0%, 100% { box-shadow: 0 0 15px rgba(132, 204, 22, 0.5); }
+            50% { box-shadow: 0 0 30px rgba(132, 204, 22, 0.9); }
+        }
+        .animate-glow {
+            animation: glow 2s infinite;
+        }
+
+        .choice-hover {
+            transform: scale(1.05);
+            background: rgba(132, 204, 22, 0.3);
+            border-color: rgba(132, 204, 22, 0.8);
+            box-shadow: 0 0 20px rgba(132, 204, 22, 0.5);
+        }
+
+        /* Colors */
+        .text-leaf { color: #84cc16; }
+        .text-sand { color: #fde047; }
+        .bg-clay { background: linear-gradient(135deg, #78350f, #b45309); }
+        .bg-loam { background: linear-gradient(135deg, #14532d, #166534); }
+        .bg-sand { background: linear-gradient(135deg, #ca8a04, #eab308); }
+    </style>
+</head>
+<body>
+    <video id="input_video" autoplay playsinline></video>
+    <canvas id="output_canvas"></canvas>
+
+    <div id="ui-container">
+        
+        <!-- Audio Control Button -->
+        <div class="absolute top-4 right-4 z-50 pointer-events-auto">
+            <button id="btn-sound-toggle" class="ar-interactable glass w-12 h-12 rounded-full flex items-center justify-center text-2xl hover:bg-white hover:bg-opacity-20 transition shadow-lg">
+                🔊
+            </button>
+        </div>
+
+        <!-- 1. Loading Screen -->
+        <div id="screen-loading" class="flex-1 flex flex-col items-center justify-center bg-gray-900 bg-opacity-90 pointer-events-auto transition-opacity duration-500">
+            <div class="w-20 h-20 border-4 border-t-leaf border-gray-600 rounded-full animate-spin mb-6"></div>
+            <h2 class="text-3xl font-bold text-white mb-2 tracking-wider">กำลังเปิดระบบ AR...</h2>
+            <p class="text-gray-400">กรุณาอนุญาตการเข้าถึงกล้องและขยับหน้าให้อยู่กลางจอ</p>
+        </div>
+
+        <!-- 2. Main Menu Screen -->
+        <div id="screen-menu" class="hidden-safely flex-1 flex flex-col items-center justify-center pointer-events-auto backdrop-blur-sm bg-black bg-opacity-60 transition-opacity duration-500">
+            <div class="glass-panel p-10 rounded-3xl text-center max-w-lg w-11/12 border-t-4 border-t-leaf animate-float">
+                <div class="text-6xl mb-4">🌱</div>
+                <h1 class="text-4xl md:text-5xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-leaf to-yellow-300 mb-4 drop-shadow-lg">
+                    SoilAR Science
+                </h1>
+                <p class="text-lg text-gray-300 mb-8 leading-relaxed">
+                    ภารกิจจำแนกชนิดของดิน<br>ใช้ <b>สายตา</b> ในการเล็ง และ <b>กะพริบตา</b> เพื่อเลือกคำตอบ
+                </p>
+                <button id="btn-start" class="ar-interactable bg-gradient-to-r from-leaf to-green-700 hover:from-green-500 hover:to-green-400 text-white font-bold py-4 px-12 rounded-full text-2xl shadow-lg transform transition hover:scale-110 animate-glow w-full uppercase tracking-wider">
+                    เริ่มเกม
+                </button>
+            </div>
+        </div>
+
+        <!-- 3. Gameplay Screen -->
+        <div id="screen-game" class="hidden-safely flex-1 flex flex-col justify-between p-4 pointer-events-auto">
+            <div class="flex justify-between items-start">
+                <div class="glass px-6 py-2 rounded-2xl flex flex-col">
+                    <span class="text-sm text-gray-300">คะแนน (Score)</span>
+                    <span id="score-display" class="text-3xl font-bold text-leaf">0</span>
+                </div>
+                <div class="glass px-6 py-2 rounded-2xl flex flex-col items-end mr-14">
+                    <span class="text-sm text-gray-300">ด่านที่ <span id="level-current">1</span>/3</span>
+                    <span class="text-xl font-bold text-sand">ข้อที่ <span id="q-current">1</span>/<span id="q-total">3</span></span>
+                </div>
+            </div>
+
+            <div id="combo-display" class="absolute top-24 left-1/2 transform -translate-x-1/2 text-4xl font-black text-yellow-400 opacity-0 transition-opacity duration-300 drop-shadow-[0_0_10px_rgba(250,204,21,0.8)] pointer-events-none z-30">
+                Combo x2!
+            </div>
+
+            <div class="flex flex-col items-center w-full mb-10">
+                <div class="glass-panel px-8 py-6 rounded-3xl mb-8 max-w-3xl w-11/12 text-center border-b-4 border-leaf shadow-2xl relative">
+                    <div class="absolute top-0 left-0 h-1 bg-gray-700 w-full rounded-t-3xl overflow-hidden">
+                        <div id="progress-bar" class="h-full bg-gradient-to-r from-green-400 to-leaf w-0 transition-all duration-500"></div>
+                    </div>
+                    <h2 id="question-text" class="text-2xl md:text-3xl font-bold text-white drop-shadow-md leading-tight">
+                        ...
+                    </h2>
+                </div>
+
+                <div id="choices-container" class="grid grid-cols-1 md:grid-cols-3 gap-4 md:gap-8 mt-4 w-full max-w-4xl px-4">
+                    <!-- Choices injected via JS -->
+                </div>
+            </div>
+        </div>
+
+        <!-- 4. Knowledge Screen -->
+        <div id="screen-knowledge" class="hidden-safely flex-1 flex flex-col items-center justify-center bg-black bg-opacity-80 pointer-events-auto backdrop-blur-sm transition-opacity duration-500 z-30">
+            <div class="glass-panel p-8 rounded-3xl text-center max-w-2xl w-11/12 border-2 border-leaf relative overflow-hidden animate-float">
+                <div class="absolute -top-10 -right-10 w-32 h-32 bg-leaf opacity-30 rounded-full blur-2xl"></div>
+                <h2 id="knowledge-title" class="text-3xl font-bold text-yellow-400 mb-4 drop-shadow-md">เยี่ยมมาก!</h2>
+                
+                <div class="bg-black bg-opacity-50 p-6 rounded-2xl mb-8 shadow-inner text-left">
+                    <p class="text-leaf text-sm font-bold mb-3 uppercase tracking-widest flex items-center gap-2">
+                        <span class="text-xl">💡</span> เกร็ดความรู้
+                    </p>
+                    <p id="knowledge-text" class="text-lg text-gray-200 leading-relaxed"></p>
+                </div>
+
+                <button id="btn-next-level" class="ar-interactable bg-gradient-to-r from-leaf to-green-700 hover:from-green-500 hover:to-green-400 text-white font-bold py-3 px-10 rounded-full text-xl shadow-lg transform transition hover:scale-110 animate-glow">
+                    ไปด่านต่อไป
+                </button>
+            </div>
+        </div>
+
+        <!-- 5. Result Screen -->
+        <div id="screen-result" class="hidden-safely flex-1 flex flex-col items-center justify-center bg-black bg-opacity-80 pointer-events-auto backdrop-blur-sm">
+            <div class="glass-panel p-10 rounded-3xl text-center max-w-xl w-11/12 border-4 border-yellow-500">
+                <div class="text-7xl mb-2" id="final-stars">⭐⭐⭐</div>
+                <h2 class="text-4xl font-black text-transparent bg-clip-text bg-gradient-to-r from-yellow-300 to-yellow-600 mb-6 uppercase tracking-widest">
+                    ภารกิจสำเร็จ!
+                </h2>
+                
+                <div class="bg-gray-800 bg-opacity-50 rounded-2xl p-6 mb-8 inline-block w-full">
+                    <div class="grid grid-cols-2 gap-4 text-left">
+                        <div class="text-gray-400 font-semibold text-lg">คะแนนรวม:</div>
+                        <div class="text-right text-2xl font-bold text-leaf" id="final-score">0</div>
+                        
+                        <div class="text-gray-400 font-semibold text-lg">ความแม่นยำ:</div>
+                        <div class="text-right text-2xl font-bold text-blue-400" id="final-accuracy">0%</div>
+                    </div>
+                </div>
+
+                <button id="btn-restart" class="ar-interactable bg-gradient-to-r from-yellow-500 to-orange-500 hover:from-yellow-400 hover:to-orange-400 text-white font-bold py-4 px-12 rounded-full text-2xl shadow-xl transform transition hover:scale-110 animate-glow w-full">
+                    เล่นอีกครั้ง
+                </button>
+            </div>
+        </div>
+
+        <div class="absolute bottom-4 left-4 glass px-3 py-1 rounded-lg text-xs text-gray-400 flex flex-col pointer-events-none">
+            <span>FPS: <span id="fps-counter" class="text-white font-mono">0</span></span>
+            <span id="blink-status" class="text-gray-500 font-mono">Blink: Wait...</span>
+        </div>
+    </div>
+
+    <script>
+        const soundManager = {
+            initialized: false,
+            isMuted: false,
+            
+            init: async function() {
+                if (this.initialized) return;
+                await Tone.start();
+                
+                // Synth for UI Clicks (Short pip)
+                this.clickSynth = new Tone.Synth({
+                    oscillator: { type: "sine" },
+                    envelope: { attack: 0.005, decay: 0.1, sustain: 0, release: 0.1 }
+                }).toDestination();
+                this.clickSynth.volume.value = -10;
+
+                // Synth for Correct / Win (8-bit Square Wave)
+                this.correctSynth = new Tone.PolySynth(Tone.Synth, {
+                    oscillator: { type: "square" },
+                    envelope: { attack: 0.01, decay: 0.2, sustain: 0, release: 0.1 }
+                }).toDestination();
+                this.correctSynth.volume.value = -8;
+
+                // Synth for Wrong Answer (Triangle Drop)
+                this.wrongSynth = new Tone.Synth({
+                    oscillator: { type: "triangle" },
+                    envelope: { attack: 0.01, decay: 0.4, sustain: 0.1, release: 0.4 }
+                }).toDestination();
+                this.wrongSynth.volume.value = -5;
+
+                // Background Music Synth (Upbeat Game Arpeggio)
+                this.bgmSynth = new Tone.Synth({
+                    oscillator: { type: "triangle" },
+                    envelope: { attack: 0.05, decay: 0.2, sustain: 0.1, release: 0.8 }
+                }).toDestination();
+                this.bgmSynth.volume.value = -18; 
+
+                // โน้ตเพลงทำนองสไตล์เกมแนวการศึกษา
+                const melody = [
+                    "C4", "E4", "G4", "E4", 
+                    "A3", "C4", "E4", "C4", 
+                    "F3", "A3", "C4", "A3", 
+                    "G3", "B3", "D4", "B3"
+                ];
+
+                this.bgmSequence = new Tone.Sequence((time, note) => {
+                    this.bgmSynth.triggerAttackRelease(note, "8n", time);
+                }, melody, "8n");
+
+                Tone.Transport.bpm.value = 120; 
+                this.initialized = true;
+            },
+            
+            playSFX: function(type) {
+                if (this.isMuted || !this.initialized) return;
+                const now = Tone.now();
+                switch(type) {
+                    case 'click':
+                        this.clickSynth.triggerAttackRelease("C6", "32n", now);
+                        break;
+                    case 'correct':
+                        this.correctSynth.triggerAttackRelease("C5", "16n", now);
+                        this.correctSynth.triggerAttackRelease("E5", "16n", now + 0.05);
+                        this.correctSynth.triggerAttackRelease("G5", "16n", now + 0.1);
+                        this.correctSynth.triggerAttackRelease("C6", "8n", now + 0.15);
+                        break;
+                    case 'wrong':
+                        this.wrongSynth.triggerAttackRelease("D#3", "8n", now);
+                        this.wrongSynth.triggerAttackRelease("C#3", "8n", now + 0.15);
+                        this.wrongSynth.triggerAttackRelease("C3", "4n", now + 0.3);
+                        break;
+                    case 'win':
+                        this.correctSynth.triggerAttackRelease("C4", "16n", now);
+                        this.correctSynth.triggerAttackRelease("E4", "16n", now + 0.1);
+                        this.correctSynth.triggerAttackRelease("G4", "16n", now + 0.2);
+                        this.correctSynth.triggerAttackRelease("C5", "16n", now + 0.3);
+                        this.correctSynth.triggerAttackRelease("G4", "16n", now + 0.45);
+                        this.correctSynth.triggerAttackRelease(["C5", "E5", "G5", "C6"], "2n", now + 0.6);
+                        break;
+                }
+            },
+            
+            toggleBGM: function(play) {
+                if (!this.initialized) return;
+                if (play && !this.isMuted) {
+                    Tone.Transport.start();
+                    this.bgmSequence.start(0);
+                } else {
+                    Tone.Transport.pause();
+                    this.bgmSequence.stop();
+                }
+            }
+        };
+
+        function playSound(type) {
+            soundManager.playSFX(type);
+        }
+
+        async function toggleSound() {
+            if (!soundManager.initialized) {
+                await soundManager.init();
+            }
+            soundManager.isMuted = !soundManager.isMuted;
+            const btn = document.getElementById('btn-sound-toggle');
+            
+            if (soundManager.isMuted) {
+                soundManager.toggleBGM(false);
+                btn.innerText = '🔇';
+                btn.classList.add('bg-red-500', 'bg-opacity-50');
+            } else {
+                soundManager.toggleBGM(true);
+                btn.innerText = '🔊';
+                btn.classList.remove('bg-red-500', 'bg-opacity-50');
+                playSound('click');
+            }
+        }
+
+        const gameLevels = [
+            {
+                level: 1,
+                title: "ส่วนประกอบและลักษณะของดิน",
+                knowledge: "ดินจำแนกหลักๆ ได้ 3 ชนิด คือ ดินเหนียว (เนื้อละเอียดมาก), ดินร่วน (เนื้อผสมพอดี), และดินทราย (เนื้อหยาบ) ซึ่งล้วนเกิดจากการสลายตัวของหิน แร่ธาตุ ซากพืชและซากสัตว์",
+                questions: [
+                    { q: "ดินชนิดใดมีเนื้อละเอียดที่สุด ปั้นเป็นก้อนได้ดี?", choices: ["ดินเหนียว", "ดินร่วน", "ดินทราย"], answer: "ดินเหนียว", color: "bg-clay" },
+                    { q: "หากนำดินมาขยี้ด้วยมือแล้วรู้สึกสากมือ เม็ดใหญ่ มีช่องว่างมาก คือดินชนิดใด?", choices: ["ดินทราย", "ดินเหนียว", "ดินร่วน"], answer: "ดินทราย", color: "bg-sand" },
+                    { q: "ดินชนิดใดมีส่วนผสมของทราย ทรายแป้ง และดินเหนียวในสัดส่วนที่พอเหมาะ?", choices: ["ดินร่วน", "ดินเหนียว", "ดินทราย"], answer: "ดินร่วน", color: "bg-loam" }
+                ]
+            },
+            {
+                level: 2,
+                title: "การอุ้มน้ำและการจับตัว",
+                knowledge: "การอุ้มน้ำของดินแปรผันตามขนาดของเม็ดดิน 'ดินทราย' เม็ดใหญ่จึงไม่อุ้มน้ำ 'ดินเหนียว' เม็ดเล็กจับตัวแน่นจึงอุ้มน้ำได้ดีมาก ส่วน 'ดินร่วน' อุ้มน้ำและระบายอากาศได้พอเหมาะ",
+                questions: [
+                    { q: "ดินชนิดใดมีช่องว่างระหว่างเม็ดดินมากที่สุด ทำให้น้ำซึมผ่านได้เร็วมาก ไม่อุ้มน้ำ?", choices: ["ดินร่วน", "ดินทราย", "ดินเหนียว"], answer: "ดินทราย", color: "bg-sand" },
+                    { q: "ดินชนิดใดเมื่อเปียกน้ำจะเหนียวติดมือ จับตัวเป็นก้อนแข็ง แต่อากาศถ่ายเทยาก?", choices: ["ดินเหนียว", "ดินร่วน", "ดินทราย"], answer: "ดินเหนียว", color: "bg-clay" },
+                    { q: "ดินชนิดใดเมื่อสัมผัสจะรู้สึกนุ่มมือ ซุย น้ำและอากาศถ่ายเทได้ดี ปั้นเป็นก้อนได้บ้าง?", choices: ["ดินทราย", "ดินร่วน", "ดินเหนียว"], answer: "ดินร่วน", color: "bg-loam" }
+                ]
+            },
+            {
+                level: 3,
+                title: "การนำไปใช้ประโยชน์",
+                knowledge: "การเลือกใช้ดินให้ถูกประเภทสำคัญมาก: ดินร่วนเหมาะปลูกพืชทั่วไป, ดินทรายเหมาะกับพืชทนแล้ง (เช่น กระบองเพชร), และดินเหนียวสามารถใช้กักเก็บน้ำหรือทำเครื่องปั้นดินเผาได้",
+                questions: [
+                    { q: "ดินชนิดใดมีความอุดมสมบูรณ์ เหมาะแก่การเพาะปลูกพืชผักสวนครัวมากที่สุด?", choices: ["ดินเหนียว", "ดินร่วน", "ดินทราย"], answer: "ดินร่วน", color: "bg-loam" },
+                    { q: "พืชที่ต้องการน้ำน้อยและต้องการการระบายน้ำได้ดีเยี่ยม เช่น มันสำปะหลัง ควรปลูกในดินใด?", choices: ["ดินร่วน", "ดินเหนียว", "ดินทราย"], answer: "ดินทราย", color: "bg-sand" },
+                    { q: "ด้วยคุณสมบัติที่อุ้มน้ำและจับตัวเป็นก้อนได้ดีเยี่ยม มนุษย์นิยมนำดินชนิดใดมาปั้นโอ่งและกระถาง?", choices: ["ดินทราย", "ดินร่วน", "ดินเหนียว"], answer: "ดินเหนียว", color: "bg-clay" }
+                ]
+            }
+        ];
+
+        let currentLevelIndex = 0;
+        let currentQuestions = [];
+        let currentQIndex = 0;
+        let score = 0;
+        let combo = 0;
+        let correctAnswersCount = 0;
+        let totalQuestionsCount = 9;
+        let gameState = 'loading'; 
+
+        // AR States
+        let cursor = { x: 0.5, y: 0.5 }; 
+        let isBlinking = false;
+        let lastBlinkTime = 0;
+        const BLINK_COOLDOWN = 1500; 
+        const BLINK_THRESHOLD = 0.23; 
+        let hoveredElementId = null;
+        let landmarksData = null;
+
+        // Perf
+        let lastTime = 0;
+        let frameCount = 0;
+        let fps = 0;
+        let particles = [];
+
+        // DOM
+        const videoElement = document.getElementById('input_video');
+        const canvasElement = document.getElementById('output_canvas');
+        const canvasCtx = canvasElement.getContext('2d');
+        const uiLoading = document.getElementById('screen-loading');
+        const uiMenu = document.getElementById('screen-menu');
+        const uiGame = document.getElementById('screen-game');
+        const uiKnowledge = document.getElementById('screen-knowledge');
+        const uiResult = document.getElementById('screen-result');
+        const choicesContainer = document.getElementById('choices-container');
+        
+        function shuffle(array) {
+            for (let i = array.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [array[i], array[j]] = [array[j], array[i]];
+            }
+            return array;
+        }
+
+        function calculateDistance(point1, point2) {
+            const dx = point1.x - point2.x;
+            const dy = point1.y - point2.y;
+            return Math.sqrt(dx * dx + dy * dy);
+        }
+
+        function resizeCanvas() {
+            canvasElement.width = window.innerWidth;
+            canvasElement.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        async function initGame() {
+            await soundManager.init();
+            soundManager.toggleBGM(true);
+            playSound('click');
+
+            currentLevelIndex = 0;
+            score = 0;
+            combo = 0;
+            correctAnswersCount = 0;
+            
+            uiMenu.classList.add('hidden-safely');
+            uiResult.classList.add('hidden-safely');
+            uiKnowledge.classList.add('hidden-safely');
+            uiGame.classList.remove('hidden-safely');
+            
+            startLevel();
+        }
+
+        function startLevel() {
+            currentQuestions = shuffle([...gameLevels[currentLevelIndex].questions]);
+            currentQIndex = 0;
+            gameState = 'playing';
+            
+            updateHUD();
+            renderQuestion();
+        }
+
+        function updateHUD() {
+            document.getElementById('score-display').innerText = Math.floor(score);
+            document.getElementById('level-current').innerText = currentLevelIndex + 1;
+            document.getElementById('q-current').innerText = currentQIndex + 1;
+            document.getElementById('q-total').innerText = currentQuestions.length;
+            
+            const progressPct = ((currentQIndex) / currentQuestions.length) * 100;
+            document.getElementById('progress-bar').style.width = `${progressPct}%`;
+        }
+
+        function renderQuestion() {
+            const qData = currentQuestions[currentQIndex];
+            document.getElementById('question-text').innerText = qData.q;
+            
+            choicesContainer.innerHTML = '';
+            
+            qData.choices.forEach((choice, index) => {
+                const btn = document.createElement('div');
+                btn.id = `choice-${index}`;
+                btn.className = `ar-interactable interactive-choice glass cursor-pointer p-6 rounded-2xl flex flex-col items-center justify-center text-xl font-bold transition-all duration-300 transform`;
+                btn.dataset.answer = choice;
+                
+                // รูปภาพแทน Emoji ตามชนิดของดินที่ส่งมาจาก Google Drive
+                let imgSrc = '';
+                if(choice === 'ดินเหนียว') imgSrc = 'https://lh3.googleusercontent.com/d/1ASEziMLxKm4wdotWCfREb9tq-EFtXBJe';
+                else if(choice === 'ดินร่วน') imgSrc = 'https://lh3.googleusercontent.com/d/17yPGEr0AErvhLgO-3zH5HN8RU_EJA9D_';
+                else if(choice === 'ดินทราย') imgSrc = 'https://lh3.googleusercontent.com/d/1ezWxs0mHaStRlJw0FLp9G726EAoDvBvk';
+
+                btn.innerHTML = `
+                    <img src="${imgSrc}" alt="${choice}" referrerpolicy="no-referrer" class="w-24 h-24 md:w-32 md:h-32 object-cover rounded-full mb-4 shadow-lg border-4 border-white border-opacity-30 drop-shadow-md" onerror="this.src='https://placehold.co/150x150/1a202c/ffffff?text=${choice}'"> 
+                    <span class="text-2xl">${choice}</span>
+                `;
+                
+                btn.addEventListener('click', () => handleAnswer(choice, btn));
+                btn.addEventListener('mouseenter', () => btn.classList.add('choice-hover'));
+                btn.addEventListener('mouseleave', () => btn.classList.remove('choice-hover'));
+                
+                choicesContainer.appendChild(btn);
+            });
+            
+            const progressPct = ((currentQIndex) / currentQuestions.length) * 100;
+            document.getElementById('progress-bar').style.width = `${progressPct}%`;
+        }
+
+        function handleAnswer(selectedChoice, element) {
+            if (gameState !== 'playing') return;
+            
+            const qData = currentQuestions[currentQIndex];
+            const isCorrect = (selectedChoice === qData.answer);
+            
+            if (isCorrect) {
+                playSound('correct');
+                element.classList.add('bg-green-500', 'bg-opacity-50');
+                score += 100 * (1 + (combo * 0.5));
+                combo++;
+                correctAnswersCount++;
+                createExplosion(cursor.x * canvasElement.width, cursor.y * canvasElement.height, ['#4CAF50', '#8BC34A', '#FDE047'], 40);
+                showCombo();
+            } else {
+                playSound('wrong');
+                element.classList.add('bg-red-500', 'bg-opacity-50');
+                combo = 0;
+                createExplosion(cursor.x * canvasElement.width, cursor.y * canvasElement.height, ['#F44336', '#EF4444', '#FF9800'], 40);
+                
+                const choices = document.querySelectorAll('.interactive-choice');
+                choices.forEach(c => {
+                    if(c.dataset.answer === qData.answer) {
+                        c.classList.add('bg-green-500', 'bg-opacity-30', 'border-green-400');
+                    }
+                });
+            }
+
+            updateHUD();
+            gameState = 'waiting';
+
+            setTimeout(() => {
+                currentQIndex++;
+                if (currentQIndex < currentQuestions.length) {
+                    gameState = 'playing';
+                    updateHUD();
+                    renderQuestion();
+                } else {
+                    showKnowledge();
+                }
+            }, 1500);
+        }
+
+        function showCombo() {
+            if (combo > 1) {
+                const cd = document.getElementById('combo-display');
+                cd.innerText = `Combo x${combo}!`;
+                cd.style.opacity = 1;
+                cd.classList.remove('animate-bounce');
+                void cd.offsetWidth; 
+                cd.classList.add('animate-bounce');
+                setTimeout(() => {
+                    cd.style.opacity = 0;
+                }, 1200);
+            }
+        }
+
+        function showKnowledge() {
+            gameState = 'knowledge';
+            playSound('win'); 
+            
+            createExplosion(canvasElement.width / 2, canvasElement.height / 2, ['#fde047', '#4CAF50', '#3b82f6'], 100);
+
+            const levelData = gameLevels[currentLevelIndex];
+            
+            document.getElementById('knowledge-title').innerText = `เยี่ยมมาก! ผ่านด่านที่ ${levelData.level}`;
+            document.getElementById('knowledge-text').innerText = levelData.knowledge;
+            
+            const btnNext = document.getElementById('btn-next-level');
+            if (currentLevelIndex === gameLevels.length - 1) {
+                btnNext.innerText = "ดูผลคะแนนรวม";
+            } else {
+                btnNext.innerText = "ไปด่านต่อไป";
+            }
+            
+            uiGame.classList.add('hidden-safely');
+            uiKnowledge.classList.remove('hidden-safely');
+        }
+
+        function nextLevel() {
+            playSound('click');
+            uiKnowledge.classList.add('hidden-safely');
+            
+            currentLevelIndex++;
+            if (currentLevelIndex < gameLevels.length) {
+                uiGame.classList.remove('hidden-safely');
+                startLevel();
+            } else {
+                endGame();
+            }
+        }
+
+        function endGame() {
+            gameState = 'result';
+            playSound('win'); 
+            
+            createExplosion(canvasElement.width / 2, canvasElement.height / 2, ['#fde047', '#4CAF50', '#3b82f6', '#ef4444', '#a855f7'], 250);
+
+            uiGame.classList.add('hidden-safely');
+            uiKnowledge.classList.add('hidden-safely');
+            uiResult.classList.remove('hidden-safely');
+            
+            document.getElementById('final-score').innerText = Math.floor(score);
+            const accuracy = Math.round((correctAnswersCount / totalQuestionsCount) * 100);
+            document.getElementById('final-accuracy').innerText = `${accuracy}%`;
+            
+            let stars = "⭐";
+            if(accuracy === 100) stars = "⭐⭐⭐ 🏆";
+            else if(accuracy >= 65) stars = "⭐⭐";
+            
+            document.getElementById('final-stars').innerText = stars;
+        }
+
+        document.getElementById('btn-sound-toggle').addEventListener('click', toggleSound);
+        document.getElementById('btn-start').addEventListener('click', initGame);
+        document.getElementById('btn-next-level').addEventListener('click', () => {
+            if (gameState === 'knowledge') nextLevel();
+        });
+        document.getElementById('btn-restart').addEventListener('click', () => {
+            playSound('click');
+            uiResult.classList.add('hidden-safely');
+            initGame();
+        });
+
+        function triggerClickAtCursor() {
+            if (gameState === 'waiting') return;
+
+            const screenX = cursor.x * window.innerWidth;
+            const screenY = cursor.y * window.innerHeight;
+
+            canvasElement.style.pointerEvents = 'none'; 
+            const element = document.elementFromPoint(screenX, screenY);
+            
+            if (element) {
+                if (gameState === 'playing') {
+                    const choiceBtn = element.closest('.interactive-choice');
+                    if (choiceBtn) {
+                        handleAnswer(choiceBtn.dataset.answer, choiceBtn);
+                        return;
+                    }
+                }
+                
+                const interactableBtn = element.closest('.ar-interactable');
+                if (interactableBtn) {
+                    interactableBtn.click();
+                }
+            }
+        }
+
+        function checkHover() {
+            if (gameState === 'waiting') return;
+
+            const screenX = cursor.x * window.innerWidth;
+            const screenY = cursor.y * window.innerHeight;
+            const element = document.elementFromPoint(screenX, screenY);
+            
+            document.querySelectorAll('.ar-interactable').forEach(el => {
+                el.classList.remove('choice-hover');
+            });
+
+            if (element) {
+                const hoverBtn = element.closest('.ar-interactable');
+                if (hoverBtn) {
+                    hoverBtn.classList.add('choice-hover');
+                    hoveredElementId = hoverBtn.id || 'ar-btn';
+                } else {
+                    hoveredElementId = null;
+                }
+            } else {
+                hoveredElementId = null;
+            }
+        }
+
+        function handlePointerMove(e) {
+            if (gameState === 'loading' || !landmarksData) {
+                let clientX = e.clientX || (e.touches && e.touches[0].clientX);
+                let clientY = e.clientY || (e.touches && e.touches[0].clientY);
+                if(clientX !== undefined) {
+                    cursor.x = clientX / window.innerWidth;
+                    cursor.y = clientY / window.innerHeight;
+                }
+            }
+        }
+        window.addEventListener('mousemove', handlePointerMove);
+        window.addEventListener('touchmove', handlePointerMove);
+
+        function createExplosion(x, y, colors, count = 30) {
+            let colorArr = Array.isArray(colors) ? colors : [colors];
+            for (let i = 0; i < count; i++) {
+                let color = colorArr[Math.floor(Math.random() * colorArr.length)];
+                particles.push({
+                    x: x,
+                    y: y,
+                    vx: (Math.random() - 0.5) * 20,
+                    vy: (Math.random() - 0.5) * 20,
+                    life: 1.0,
+                    color: color,
+                    size: Math.random() * 8 + 3
+                });
+            }
+        }
+
+        function updateAndDrawParticles(ctx) {
+            for (let i = particles.length - 1; i >= 0; i--) {
+                let p = particles[i];
+                p.x += p.vx;
+                p.y += p.vy;
+                p.vy += 0.2; 
+                p.life -= 0.02;
+                
+                if (p.life <= 0) {
+                    particles.splice(i, 1);
+                    continue;
+                }
+                
+                ctx.globalAlpha = p.life;
+                ctx.fillStyle = p.color;
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            ctx.globalAlpha = 1.0;
+        }
+
+        function onResults(results) {
+            if (gameState === 'loading' && results.multiFaceLandmarks && results.multiFaceLandmarks.length > 0) {
+                gameState = 'menu';
+                uiLoading.classList.add('hidden-safely');
+                uiMenu.classList.remove('hidden-safely');
+            }
+
+            landmarksData = null;
+
+            if (results.multiFaceLandmarks && results.multiFaceLandmarks.length > 0) {
+                const landmarks = results.multiFaceLandmarks[0];
+                landmarksData = landmarks; 
+
+                const rawNoseX = 1.0 - landmarks[4].x; 
+                const rawNoseY = landmarks[4].y;
+                
+                const amp = 2.0; 
+                let targetX = (rawNoseX - 0.5) * amp + 0.5;
+                let targetY = (rawNoseY - 0.5) * amp + 0.5;
+                
+                targetX = Math.max(0, Math.min(1, targetX));
+                targetY = Math.max(0, Math.min(1, targetY));
+
+                cursor.x += (targetX - cursor.x) * 0.2;
+                cursor.y += (targetY - cursor.y) * 0.2;
+
+                const leftEyeH = calculateDistance(landmarks[33], landmarks[133]);
+                const leftEyeV = calculateDistance(landmarks[159], landmarks[145]);
+                const rightEyeH = calculateDistance(landmarks[362], landmarks[263]);
+                const rightEyeV = calculateDistance(landmarks[386], landmarks[374]);
+
+                const leftEAR = leftEyeV / leftEyeH;
+                const rightEAR = rightEyeV / rightEyeH;
+                const avgEAR = (leftEAR + rightEAR) / 2.0;
+
+                const now = Date.now();
+                if (avgEAR < BLINK_THRESHOLD) {
+                    if (!isBlinking && (now - lastBlinkTime > BLINK_COOLDOWN)) {
+                        isBlinking = true;
+                        lastBlinkTime = now;
+                        
+                        document.getElementById('blink-status').innerText = 'Blink: CLICK!';
+                        document.getElementById('blink-status').classList.replace('text-gray-500', 'text-leaf');
+                        
+                        createExplosion(cursor.x * canvasElement.width, cursor.y * canvasElement.height, '#fde047');
+                        
+                        playSound('click'); 
+                        triggerClickAtCursor();
+                    }
+                } else {
+                    isBlinking = false;
+                    document.getElementById('blink-status').innerText = `Blink: EAR ${(avgEAR).toFixed(2)}`;
+                    document.getElementById('blink-status').classList.replace('text-leaf', 'text-gray-500');
+                }
+
+                checkHover();
+            }
+        }
+
+        function drawLoop(timestamp) {
+            if (timestamp - lastTime >= 1000) {
+                fps = frameCount;
+                frameCount = 0;
+                lastTime = timestamp;
+                document.getElementById('fps-counter').innerText = fps;
+            }
+            frameCount++;
+
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+
+            if (landmarksData) {
+                canvasCtx.fillStyle = 'rgba(132, 204, 22, 0.6)'; 
+                
+                const eyeIndices = [159, 145, 386, 374, 33, 133, 362, 263];
+                eyeIndices.forEach(idx => {
+                    const pt = landmarksData[idx];
+                    const x = (1.0 - pt.x) * canvasElement.width;
+                    const y = pt.y * canvasElement.height;
+                    
+                    canvasCtx.beginPath();
+                    canvasCtx.arc(x, y, 4, 0, 2 * Math.PI);
+                    canvasCtx.fill();
+                });
+                
+                const nose = landmarksData[4];
+                canvasCtx.fillStyle = 'rgba(253, 224, 71, 0.8)'; 
+                canvasCtx.beginPath();
+                canvasCtx.arc((1.0 - nose.x) * canvasElement.width, nose.y * canvasElement.height, 6, 0, 2 * Math.PI);
+                canvasCtx.fill();
+            }
+
+            updateAndDrawParticles(canvasCtx);
+
+            if (gameState !== 'loading' && gameState !== 'waiting') {
+                const cx = cursor.x * canvasElement.width;
+                const cy = cursor.y * canvasElement.height;
+                
+                canvasCtx.beginPath();
+                canvasCtx.arc(cx, cy, isBlinking ? 25 : 15, 0, 2 * Math.PI);
+                canvasCtx.lineWidth = 3;
+                canvasCtx.strokeStyle = isBlinking ? '#fde047' : '#84cc16'; 
+                canvasCtx.stroke();
+                
+                canvasCtx.beginPath();
+                canvasCtx.arc(cx, cy, 4, 0, 2 * Math.PI);
+                canvasCtx.fillStyle = '#ffffff';
+                canvasCtx.fill();
+
+                if (hoveredElementId) {
+                    canvasCtx.beginPath();
+                    canvasCtx.arc(cx, cy, 35, 0, 2 * Math.PI);
+                    canvasCtx.lineWidth = 1;
+                    canvasCtx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+                    canvasCtx.setLineDash([5, 5]);
+                    canvasCtx.stroke();
+                    canvasCtx.setLineDash([]); 
+                }
+            }
+
+            requestAnimationFrame(drawLoop);
+        }
+
+        const faceMesh = new FaceMesh({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`;
+        }});
+        
+        faceMesh.setOptions({
+            maxNumFaces: 1,
+            refineLandmarks: true, 
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+        
+        faceMesh.onResults(onResults);
+
+        const camera = new Camera(videoElement, {
+            onFrame: async () => {
+                await faceMesh.send({image: videoElement});
+            },
+            width: 1280,
+            height: 720
+        });
+        
+        camera.start().catch(err => {
+            console.error("Camera access denied or failed:", err);
+            document.getElementById('screen-loading').innerHTML = `
+                <h2 class="text-3xl text-red-400 font-bold mb-4">เข้าถึงกล้องไม่ได้</h2>
+                <p>กรุณาอนุญาตให้ใช้งานกล้องแล้วรีเฟรชหน้าเว็บ</p>
+                <p class="text-sm mt-4 text-gray-400">คุณสามารถใช้เมาส์หรือระบบสัมผัสในการเล่นแทนได้</p>
+                <button onclick="document.getElementById('screen-loading').classList.add('hidden-safely'); document.getElementById('screen-menu').classList.remove('hidden-safely'); gameState='menu';" class="mt-6 px-6 py-2 bg-leaf rounded-lg text-white font-bold">ใช้เมาส์เล่น</button>
+            `;
+        });
+        
+        requestAnimationFrame(drawLoop);
+
+    </script>
+</body>
+</html>
